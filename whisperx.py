@@ -515,6 +515,12 @@ def main():
                         el_additional_formats.append({"format": fmt})
                     else:
                         print(f"  Unknown export format '{fmt}', skipping.")
+                if el_additional_formats and not (el_diarize and el_timestamps != "none"):
+                    # The API rejects export formats unless diarization and timestamps are on
+                    print("  Export files need diarization and timestamps; turning both on.")
+                    el_diarize = True
+                    if el_timestamps == "none":
+                        el_timestamps = "word"
 
                 temperature = input("Temperature 0-2 (Enter for API default): ").strip()
                 try:
