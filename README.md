@@ -9,7 +9,7 @@
                         |_|
 ```
 
-**A simple audio transcription tool with five modes: Transcribe, Translate, Diarize, ElevenLabs Scribe, and GPT Transcribe.**
+**A simple audio transcription tool with six modes: Transcribe, Translate, Diarize, ElevenLabs Scribe (two keys), and GPT Transcribe.**
 
 Created by Jeppe Sverdrup
 
@@ -19,9 +19,9 @@ Created by Jeppe Sverdrup
 
 WhisperX is a command-line tool that turns audio files into text. It runs locally on your machine using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (no cloud required for transcription and translation), and optionally connects to the OpenAI API for speaker diarization or cloud transcription, or the ElevenLabs API for advanced speech-to-text.
 
-The local Whisper model is only loaded when you choose Transcribe or Translate, so API-only modes (`d`, `e`, `g`) start instantly without waiting for the model to load.
+The local Whisper model is only loaded when you choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) start instantly without waiting for the model to load.
 
-### Five Modes
+### Six Modes
 
 | Mode | Key | Description |
 |------|-----|-------------|
@@ -29,6 +29,7 @@ The local Whisper model is only loaded when you choose Transcribe or Translate, 
 | **Translate** | `t` | Transcribes audio and translates it into English |
 | **Diarize** | `d` | Transcribes audio and identifies who said what (requires OpenAI API key) |
 | **ElevenLabs Scribe** | `e` | Advanced cloud STT with diarization, PII redaction, and more (requires ElevenLabs API key) |
+| **ElevenLabs Scribe (personal key)** | `j` | Same as ElevenLabs Scribe, but billed to a second (personal) ElevenLabs API key |
 | **GPT Transcribe** | `g` | Cloud transcription with OpenAI `gpt-transcribe`, no speaker labels (requires OpenAI API key) |
 
 ### Output Files
@@ -49,7 +50,7 @@ For every audio file processed, WhisperX saves two output files next to the inpu
 - [requests](https://pypi.org/project/requests/)
 - [ffmpeg](https://ffmpeg.org/) (required by pydub for audio processing)
 - An OpenAI API key *(only required for Diarize and GPT Transcribe modes)*
-- An ElevenLabs API key *(only required for ElevenLabs Scribe mode)*
+- An ElevenLabs API key *(only required for ElevenLabs Scribe modes `e` and `j`; each mode has its own key)*
 
 ### Install dependencies
 
@@ -71,12 +72,12 @@ pip install faster-whisper openai pydub requests
 
 2. **Install dependencies** (see above)
 
-3. **Add your API key(s)**:
-   Open `whisperx.py` and replace the placeholder(s) near the top of the file:
-   ```python
-   OPENAI_API_KEY = "YOUR_API_KEY_HERE"      # <-- needed for Diarize and GPT Transcribe modes
-   ELEVENLABS_API_KEY = "YOUR_API_KEY_HERE"  # <-- needed for ElevenLabs Scribe mode
-   ```
+3. **Add your API key(s)**: double-click `set_keys.bat` (or run `python whisperx.py --set-keys`), pick a key and paste it. Keys are saved in `whisperx_keys.json` next to the script, which git ignores, so they never end up in a commit.
+   - OpenAI: needed for Diarize and GPT Transcribe
+   - ElevenLabs: needed for mode `e`
+   - ElevenLabs personal: needed for mode `j`
+
+   Hard-coding a key in the constants at the top of `whisperx.py` still works; the keys file wins when both are set.
 
 ---
 
@@ -92,13 +93,13 @@ python whisperx.py
 
 Edit `whisperx.bat` to point to your Python installation and script location, then double-click to launch.
 
-> **Note:** The included `whisperx.bat` is configured for a specific local path (`C:\Whisper`). Edit the paths in the file to match your setup before using it.
+> **Note:** The included `whisperx.bat` and `set_keys.bat` are configured for a specific local path (`C:\Whisper`). Edit the paths in them to match your setup before using it.
 
 ### Workflow
 
 1. Launch the tool
 2. Drag and drop an audio file into the terminal window
-3. Choose your mode: Transcribe, Translate, Diarize, ElevenLabs Scribe, or GPT Transcribe
+3. Choose your mode: Transcribe, Translate, Diarize, ElevenLabs Scribe (`e` or `j`), or GPT Transcribe
 4. **Transcribe / Translate only:** Select a Whisper model (or press Enter for the default: `medium`). The model loads on first use and is cached for the rest of the session.
 5. Output files are saved next to your audio file automatically
 
@@ -117,20 +118,21 @@ WhisperX supports all standard Whisper model sizes. Larger models are more accur
 | `large-v1/v2/v3` | ~1.5B params | Best accuracy, slowest |
 | `large-v3-turbo` | ~809M params | Fast large model |
 
-All models run **locally on CPU** — no internet connection required for Transcribe and Translate modes. The model is only loaded when you first choose Transcribe or Translate, so API-only modes (`d`, `e`, `g`) skip the model load entirely.
+All models run **locally on CPU** — no internet connection required for Transcribe and Translate modes. The model is only loaded when you first choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) skip the model load entirely.
 
 ---
 
 ## ElevenLabs Scribe Mode (Advanced Cloud STT)
 
-ElevenLabs Scribe mode sends your audio to the [ElevenLabs Speech-to-Text API](https://elevenlabs.io/docs/api-reference/speech-to-text) (`scribe_v2` model) and offers two sub-options:
+ElevenLabs Scribe mode sends your audio to the [ElevenLabs Speech-to-Text API](https://elevenlabs.io/docs/api-reference/speech-to-text) (`scribe_v3` model by default). Mode `e` and mode `j` run the same flow; they differ only in which API key pays. Both offer two sub-options:
 
 | Option | Feature |
 |--------|---------|
 | **[1] Fast track** | English transcription with diarization, auto speaker detection, filler removal, no audio event tags, no PII redaction, and word timestamps |
-| **[2] Custom** | Configure model, language, timestamps, diarization, speaker roles, multi-channel transcription, cleaning, audio events, entity detection/redaction, key terms, temperature, seed, and logging |
+| **[2] Custom** | Configure model (`scribe_v3`, `scribe_v2`, `scribe_v2_medical`), language, secondary languages and number format (v3 only), timestamps, diarization (speaker count or threshold), speaker labels (inferred names, agent/customer roles, or your speaker library), multi-channel transcription (separate or combined), filler removal, audio events, entity detection/redaction, key terms, a natural-language transcript edit, extra export files (SRT, TXT, DOCX, PDF, HTML, segmented JSON), temperature, seed, and logging |
 
-- Requires a valid ElevenLabs API key set in `whisperx.py`
+- Requires the matching ElevenLabs API key (see Setup)
+- A transcript edit is saved as `_edited.txt`; export files are saved next to the audio with their own extension
 - Pressing Enter at the ElevenLabs submenu selects **Fast track**
 - Uses raw HTTP requests (no ElevenLabs SDK needed)
 - Output labels speakers as `speaker_0`, `speaker_1`, etc. (when diarization is enabled)
@@ -143,7 +145,7 @@ ElevenLabs Scribe mode sends your audio to the [ElevenLabs Speech-to-Text API](h
 
 Diarize mode uses OpenAI's `gpt-4o-transcribe-diarize` API to identify and label individual speakers in the audio.
 
-- Requires a valid OpenAI API key set in `whisperx.py`
+- Requires an OpenAI API key (see Setup)
 - Audio is converted to compressed mono 16 kHz chunks (OpenAI limits uploads to 25 MB), split at quiet moments, and stitched back together
 - Chunks are up to ~20 minutes; speaker labels are assigned per chunk, so they are not guaranteed to match across chunks
 - Output labels speakers as `speaker_0`, `speaker_1`, etc.
@@ -156,7 +158,7 @@ Diarize mode uses OpenAI's `gpt-4o-transcribe-diarize` API to identify and label
 
 GPT Transcribe mode sends your audio to OpenAI's `gpt-transcribe` model through the same transcription endpoint and API key as Diarize mode.
 
-- Requires a valid OpenAI API key set in `whisperx.py`
+- Requires an OpenAI API key (see Setup)
 - Audio is converted to compressed mono chunks of ~2 minutes, cut at quiet moments
 - The model returns text only (no timestamps, no speakers), so `_log.txt` is timestamped per chunk and `_clean.txt` has one paragraph per chunk
 - You are asked for **key terms** (names, product and jargon words, comma-separated). They are sent as `keywords` and make spellings consistent across chunks, e.g. so a name isn't written three different ways in one recording. Press Enter to skip

@@ -1,5 +1,8 @@
 import os
+import sys
+import json
 import time
+import base64
 import tempfile
 import subprocess
 import requests
@@ -9,10 +12,21 @@ from pydub import AudioSegment
 
 # --- CONFIGURATION ---
 DEFAULT_MODEL = "medium"
-VERSION = "1.5"
+VERSION = "1.6"
 AVAILABLE_MODELS = ["tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3", "large-v3-turbo"]
-OPENAI_API_KEY = "YOUR_API_KEY_HERE"  # <-- Paste your OpenAI API key here (needed for Diarize and GPT Transcribe modes)
-ELEVENLABS_API_KEY = "YOUR_API_KEY_HERE"  # <-- Paste your ElevenLabs API key here (only needed for ElevenLabs mode)
+# API keys: run set_keys.bat (or `python whisperx.py --set-keys`) to store them in whisperx_keys.json
+# next to this script. Keys in that file override the values below.
+OPENAI_API_KEY = "YOUR_API_KEY_HERE"  # needed for Diarize and GPT Transcribe modes
+ELEVENLABS_API_KEY = "YOUR_API_KEY_HERE"  # needed for ElevenLabs mode 'e'
+ELEVENLABS_PERSONAL_API_KEY = "YOUR_API_KEY_HERE"  # needed for ElevenLabs mode 'j' (personal key)
+KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "whisperx_keys.json")
+API_KEY_LABELS = {
+    "OPENAI_API_KEY": "OpenAI (modes d and g)",
+    "ELEVENLABS_API_KEY": "ElevenLabs (mode e)",
+    "ELEVENLABS_PERSONAL_API_KEY": "ElevenLabs personal (mode j)",
+}
+ELEVENLABS_STT_MODEL = "scribe_v3"  # newest batch Scribe model
+ELEVENLABS_STT_MODELS = ["scribe_v3", "scribe_v2", "scribe_v2_medical"]
 MAX_CHUNK_SECONDS = 1200  # OpenAI limit is 1500s; use 1200s (20 min) for safety margin
 GPT_TRANSCRIBE_CHUNK_SECONDS = 120  # gpt-transcribe returns no timestamps, so chunk length sets log granularity
 GPT_TRANSCRIBE_KEYWORDS = []  # <-- Names/terms always sent to GPT Transcribe, e.g. ["Trond", "EDW"]; more can be added per run
@@ -86,7 +100,64 @@ def iter_chunks(audio, bounds):
             os.remove(tmp_path)
 
 
+def read_keys_file():
+    if not os.path.exists(KEYS_FILE):
+        return {}
+    with open(KEYS_FILE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_api_keys():
+    """Override the key constants with any keys stored in KEYS_FILE."""
+    try:
+        stored = read_keys_file()
+    except (OSError, ValueError) as e:
+        print(f"Warning: could not read {os.path.basename(KEYS_FILE)}: {e}")
+        return
+    for name in API_KEY_LABELS:
+        if stored.get(name):
+            globals()[name] = stored[name]
+
+
+def mask_key(key):
+    if not key or key == "YOUR_API_KEY_HERE":
+        return "not set"
+    return f"set (...{key[-4:]})"
+
+
+def set_keys():
+    """Interactive prompt to paste API keys into KEYS_FILE."""
+    load_api_keys()
+    try:
+        stored = read_keys_file()
+    except (OSError, ValueError):
+        stored = {}
+    names = list(API_KEY_LABELS)
+    while True:
+        print(f"\nAPI keys (stored in {KEYS_FILE}):")
+        for i, name in enumerate(names, 1):
+            print(f"   [{i}] {API_KEY_LABELS[name]:<32} {mask_key(globals()[name])}")
+        choice = input("Which key to set? [1-3, Enter = done]: ").strip()
+        if choice == "":
+            break
+        if not (choice.isdigit() and 1 <= int(choice) <= len(names)):
+            print("Invalid selection.")
+            continue
+        name = names[int(choice) - 1]
+        key = input(f"Paste the {API_KEY_LABELS[name]} key (Enter = keep current): ").strip().strip('"')
+        if not key:
+            continue
+        stored[name] = key
+        globals()[name] = key
+        with open(KEYS_FILE, "w", encoding="utf-8") as f:
+            json.dump(stored, f, indent=2)
+        # Clear the screen so the pasted key does not stay visible
+        os.system("cls" if os.name == "nt" else "clear")
+        print(f"Saved {API_KEY_LABELS[name]} key {mask_key(key)}.")
+
+
 def main():
+    load_api_keys()
     print(LOGO)
     print(f"  Version {VERSION}")
     print("  Created by Jeppe Sverdrup")
@@ -112,6 +183,7 @@ def main():
         print("   [  t  ] = Translate (Audio -> English Text)")
         print("   [  d  ] = Diarize (Identify speakers via OpenAI API)")
         print("   [  e  ] = ElevenLabs Scribe (Advanced STT via ElevenLabs API)")
+        print("   [  j  ] = ElevenLabs Scribe on the personal ElevenLabs key")
         print("   [  g  ] = GPT Transcribe (Cloud STT via OpenAI API, no speakers)")
         mode_input = input("Selection: ").strip().lower()
 
@@ -119,7 +191,7 @@ def main():
             # --- Diarization via OpenAI API ---
             if OPENAI_API_KEY == "YOUR_API_KEY_HERE":
                 print("\nError: OpenAI API key not configured!")
-                print("Set OPENAI_API_KEY in whisperx.py to use diarization.")
+                print("Run set_keys.bat to add your OpenAI key (needed for diarization).")
                 continue
 
             print(f"\n---> Diarizing '{os.path.basename(user_input)}' via OpenAI API...")
@@ -216,7 +288,7 @@ def main():
             # --- GPT Transcribe via OpenAI API ---
             if OPENAI_API_KEY == "YOUR_API_KEY_HERE":
                 print("\nError: OpenAI API key not configured!")
-                print("Set OPENAI_API_KEY in whisperx.py to use GPT Transcribe.")
+                print("Run set_keys.bat to add your OpenAI key (needed for GPT Transcribe).")
                 continue
 
             # Key terms keep names and jargon spelled the same in every chunk
@@ -293,22 +365,24 @@ def main():
             print(f"1. Log:   {os.path.basename(file_log)}")
             print(f"2. Clean: {os.path.basename(file_clean)}")
 
-        elif mode_input == 'e':
-            # --- ElevenLabs Scribe STT ---
-            if ELEVENLABS_API_KEY == "YOUR_API_KEY_HERE":
+        elif mode_input in ('e', 'j'):
+            # --- ElevenLabs Scribe STT ('j' = same flow on the personal key) ---
+            el_key_name = "ELEVENLABS_PERSONAL_API_KEY" if mode_input == 'j' else "ELEVENLABS_API_KEY"
+            el_api_key = ELEVENLABS_PERSONAL_API_KEY if mode_input == 'j' else ELEVENLABS_API_KEY
+            if el_api_key == "YOUR_API_KEY_HERE":
                 print("\nError: ElevenLabs API key not configured!")
-                print("Set ELEVENLABS_API_KEY in whisperx.py to use ElevenLabs mode.")
+                print(f"Run set_keys.bat to add the {API_KEY_LABELS[el_key_name]} key.")
                 continue
 
             print("\nElevenLabs Scribe Options:")
-            print("   [1] Fast track (English, diarize, clean, word timestamps)")
+            print(f"   [1] Fast track ({ELEVENLABS_STT_MODEL}, English, diarize, clean, word timestamps)")
             print("   [2] Custom (configure all available Scribe options)")
             el_choice = input("Selection [1-2, Enter=1]: ").strip()
             if el_choice == "":
                 el_choice = "1"
 
             # Defaults
-            el_model_id = "scribe_v2"
+            el_model_id = ELEVENLABS_STT_MODEL
             el_diarize = False
             el_num_speakers = None
             el_diarization_threshold = None
@@ -318,12 +392,19 @@ def main():
             el_entity_redaction = None
             el_entity_redaction_mode = None
             el_language = None
+            el_secondary_languages = []
+            el_numbers_format = None
             el_keyterms = None
             el_timestamps = "word"
             el_temperature = None
             el_seed = None
             el_use_multi_channel = False
+            el_multichannel_style = None
             el_detect_speaker_roles = False
+            el_use_speaker_library = False
+            el_infer_speaker_names = False
+            el_transcript_edit = None
+            el_additional_formats = []
             el_enable_logging = True
 
             if el_choice == "1":
@@ -335,13 +416,22 @@ def main():
                 print("Fast track enabled: English, diarization with auto speakers, filler removal, no event tags, word timestamps.")
             elif el_choice == "2":
                 # Custom configuration
-                model_choice = input("Model ID (scribe_v2/scribe_v1) [scribe_v2]: ").strip().lower()
-                if model_choice in ("scribe_v1", "scribe_v2"):
+                model_choice = input(f"Model ({'/'.join(ELEVENLABS_STT_MODELS)}) [{ELEVENLABS_STT_MODEL}]: ").strip().lower()
+                if model_choice in ELEVENLABS_STT_MODELS:
                     el_model_id = model_choice
+                is_v3 = el_model_id == "scribe_v3"
 
                 lang = input("Language code (e.g. 'en', 'no', or Enter for auto-detect): ").strip()
                 if lang:
                     el_language = lang
+
+                if is_v3:
+                    secondary = input("Secondary language codes, comma-separated (e.g. 'en,sv', or Enter to skip): ").strip()
+                    el_secondary_languages = [c.strip() for c in secondary.split(",") if c.strip()]
+
+                    numbers = input("Numbers as digits or words (digits/words, Enter = model decides): ").strip().lower()
+                    if numbers in ("digits", "words"):
+                        el_numbers_format = numbers
 
                 ts = input("Timestamp granularity (word/character/none) [word]: ").strip().lower()
                 if ts in ("character", "none"):
@@ -349,13 +439,11 @@ def main():
 
                 if input("Enable diarization? (y/N): ").strip().lower() == 'y':
                     el_diarize = True
-                    speakers = input("  Max speakers (Enter for auto): ").strip()
-                    if speakers == "":
-                        pass
-                    elif speakers.isdigit() and 1 <= int(speakers) <= 32:
+                    speakers = input("  Max speakers 1-32 (Enter for auto): ").strip()
+                    if speakers.isdigit() and 1 <= int(speakers) <= 32:
                         el_num_speakers = int(speakers)
                     else:
-                        threshold = input("  Diarization threshold 0.1-0.4 (Enter for API default): ").strip()
+                        threshold = input("  Diarization threshold 0.1-0.4, higher = fewer speakers (Enter for API default): ").strip()
                         try:
                             threshold_value = float(threshold)
                             if 0.1 <= threshold_value <= 0.4:
@@ -363,34 +451,70 @@ def main():
                         except ValueError:
                             pass
 
-                    if input("  Detect speaker roles, agent/customer? (y/N): ").strip().lower() == 'y':
+                    print("  Speaker labels:")
+                    print("     [Enter] = speaker_0, speaker_1, ...")
+                    print("     [  n  ] = Infer real names from the conversation")
+                    print("     [  r  ] = Roles: agent/customer (+10% cost)")
+                    print("     [  l  ] = Match voices in your ElevenLabs speaker library")
+                    label_choice = input("  Selection: ").strip().lower()
+                    if label_choice == 'n':
+                        el_infer_speaker_names = True
+                    elif label_choice == 'r':
                         el_detect_speaker_roles = True
+                    elif label_choice == 'l':
+                        el_use_speaker_library = True
 
-                if input("Use multi-channel transcription? (y/N): ").strip().lower() == 'y':
+                if input("Use multi-channel transcription, one speaker per channel? (y/N): ").strip().lower() == 'y':
                     el_use_multi_channel = True
+                    style = input("  Output style (separate/combined) [separate]: ").strip().lower()
+                    if style == "combined":
+                        if el_timestamps == "none":
+                            print("  Combined output needs timestamps; using separate.")
+                        else:
+                            el_multichannel_style = "combined"
                     if el_detect_speaker_roles:
-                        print("Speaker-role detection is not available with multi-channel; disabling speaker roles.")
+                        print("  Speaker-role detection is not available with multi-channel; disabling speaker roles.")
                         el_detect_speaker_roles = False
 
-                if el_model_id == "scribe_v2" and input("Remove filler words? (y/N): ").strip().lower() == 'y':
+                if input("Remove filler words, false starts and non-speech sounds? (y/N): ").strip().lower() == 'y':
                     el_no_verbatim = True
 
                 if input("Tag audio events (laughter, applause, etc.)? (Y/n): ").strip().lower() == 'n':
                     el_tag_events = False
 
-                entity_detection = input("Entity detection (all/pii/phi/pci/other/offensive_language, or Enter for none): ").strip()
-                if entity_detection:
-                    el_entity_detection = entity_detection
-                    entity_redaction = input("Entity redaction (same scope, or Enter for detect only): ").strip()
-                    if entity_redaction:
-                        el_entity_redaction = entity_redaction
-                        redaction_mode = input("Redaction mode (redacted/entity_type/enumerated_entity_type) [enumerated_entity_type]: ").strip()
-                        if redaction_mode in ("redacted", "entity_type", "enumerated_entity_type"):
-                            el_entity_redaction_mode = redaction_mode
+                if el_multichannel_style == "combined":
+                    print("Entity detection is not available with combined multi-channel output; skipping.")
+                else:
+                    entity_detection = input("Entity detection (all/pii/phi/pci/other/offensive_language, or Enter for none): ").strip()
+                    if entity_detection:
+                        el_entity_detection = entity_detection
+                        entity_redaction = input("Entity redaction (same scope, or Enter for detect only): ").strip()
+                        if entity_redaction:
+                            el_entity_redaction = entity_redaction
+                            redaction_mode = input("Redaction mode (redacted/entity_type/enumerated_entity_type) [enumerated_entity_type]: ").strip()
+                            if redaction_mode in ("redacted", "entity_type", "enumerated_entity_type"):
+                                el_entity_redaction_mode = redaction_mode
+                            if el_infer_speaker_names:
+                                print("Speaker-name inference is not available with redaction; disabling it.")
+                                el_infer_speaker_names = False
 
-                terms = input("Key terms to boost (comma-separated, or Enter to skip): ").strip()
+                terms = input("Key terms to boost, comma-separated (+20% cost, or Enter to skip): ").strip()
                 if terms:
                     el_keyterms = [t.strip() for t in terms.split(",") if t.strip()][:1000]
+
+                if el_entity_detection or el_use_multi_channel:
+                    pass  # transcript_edit cannot be combined with entities or multi-channel
+                else:
+                    edit = input("Edit instruction for the transcript, e.g. 'fix the spelling of names' (+30% cost, Enter to skip): ").strip()
+                    if edit:
+                        el_transcript_edit = edit[:2000]
+
+                formats = input("Extra export files, comma-separated (srt/txt/docx/pdf/html/segmented_json, Enter for none): ").strip().lower()
+                for fmt in [f.strip() for f in formats.split(",") if f.strip()]:
+                    if fmt in ("srt", "txt", "docx", "pdf", "html", "segmented_json"):
+                        el_additional_formats.append({"format": fmt})
+                    else:
+                        print(f"  Unknown export format '{fmt}', skipping.")
 
                 temperature = input("Temperature 0-2 (Enter for API default): ").strip()
                 try:
@@ -415,48 +539,55 @@ def main():
                 el_timestamps = "word"
 
             # Build the request
-            print(f"\n---> Transcribing '{os.path.basename(user_input)}' via ElevenLabs Scribe...")
+            print(f"\n---> Transcribing '{os.path.basename(user_input)}' via ElevenLabs {el_model_id}...")
             start_time = time.time()
 
-            headers = {"xi-api-key": ELEVENLABS_API_KEY}
-            data = {"model_id": el_model_id}
+            headers = {"xi-api-key": el_api_key}
+            # List of tuples so list parameters can repeat the same field name
+            data = [("model_id", el_model_id),
+                    ("tag_audio_events", str(el_tag_events).lower()),
+                    ("timestamps_granularity", el_timestamps)]
 
             if el_diarize:
-                data["diarize"] = "true"
+                data.append(("diarize", "true"))
             if el_num_speakers:
-                data["num_speakers"] = str(el_num_speakers)
+                data.append(("num_speakers", str(el_num_speakers)))
             if el_diarization_threshold is not None:
-                data["diarization_threshold"] = str(el_diarization_threshold)
-            if el_tag_events:
-                data["tag_audio_events"] = "true"
-            else:
-                data["tag_audio_events"] = "false"
-            if el_no_verbatim:
-                data["no_verbatim"] = "true"
-            if el_language:
-                data["language_code"] = el_language
-            if el_timestamps:
-                data["timestamps_granularity"] = el_timestamps
-            if el_entity_detection:
-                data["entity_detection"] = el_entity_detection
-            if el_entity_redaction:
-                data["entity_redaction"] = el_entity_redaction
-            if el_entity_redaction_mode:
-                data["entity_redaction_mode"] = el_entity_redaction_mode
-            if el_temperature is not None:
-                data["temperature"] = str(el_temperature)
-            if el_seed is not None:
-                data["seed"] = str(el_seed)
-            if el_use_multi_channel:
-                data["use_multi_channel"] = "true"
+                data.append(("diarization_threshold", str(el_diarization_threshold)))
             if el_detect_speaker_roles:
-                data["detect_speaker_roles"] = "true"
-            if el_keyterms:
-                # Use list of tuples to support multiple values for the same key
-                data_tuples = list(data.items())
-                for term in el_keyterms:
-                    data_tuples.append(("keyterms", term))
-                data = data_tuples
+                data.append(("detect_speaker_roles", "true"))
+            if el_use_speaker_library:
+                data.append(("use_speaker_library", "true"))
+            if el_infer_speaker_names:
+                data.append(("infer_speaker_names", "true"))
+            if el_no_verbatim:
+                data.append(("no_verbatim", "true"))
+            if el_language:
+                data.append(("language_code", el_language))
+            for code in el_secondary_languages:
+                data.append(("secondary_language_codes", code))
+            if el_numbers_format:
+                data.append(("numbers_format", el_numbers_format))
+            if el_entity_detection:
+                data.append(("entity_detection", el_entity_detection))
+            if el_entity_redaction:
+                data.append(("entity_redaction", el_entity_redaction))
+            if el_entity_redaction_mode:
+                data.append(("entity_redaction_mode", el_entity_redaction_mode))
+            if el_temperature is not None:
+                data.append(("temperature", str(el_temperature)))
+            if el_seed is not None:
+                data.append(("seed", str(el_seed)))
+            if el_use_multi_channel:
+                data.append(("use_multi_channel", "true"))
+            if el_multichannel_style:
+                data.append(("multichannel_output_style", el_multichannel_style))
+            if el_transcript_edit:
+                data.append(("transcript_edit", el_transcript_edit))
+            if el_additional_formats:
+                data.append(("additional_formats", json.dumps(el_additional_formats)))
+            for term in el_keyterms or []:
+                data.append(("keyterms", term))
 
             with open(user_input, "rb") as audio_file:
                 files = {"file": (os.path.basename(user_input), audio_file)}
@@ -480,6 +611,7 @@ def main():
                 lang_prob = 0
 
                 for channel, transcript in transcript_items:
+                    channel = transcript.get("channel_index", channel)
                     channel_label = f"channel_{channel}"
                     channel_text = transcript.get("text", "")
                     if channel_text:
@@ -489,11 +621,11 @@ def main():
                         language = transcript.get("language_code", "unknown")
                         lang_prob = transcript.get("language_probability", 0)
 
-                    for word in transcript.get("words", []):
+                    for word in transcript.get("words") or []:
                         word["channel_index"] = channel
                         combined_words.append(word)
 
-                    combined_entities.extend(transcript.get("entities", []))
+                    combined_entities.extend(transcript.get("entities") or [])
 
                 combined_words.sort(key=lambda word: (word.get("start", 0), word.get("end", 0)))
                 result["language_code"] = language
@@ -506,8 +638,16 @@ def main():
             language = result.get("language_code", "unknown")
             lang_prob = result.get("language_probability", 0)
             text = result.get("text", "")
-            words = result.get("words", [])
-            entities = result.get("entities", [])
+            words = result.get("words") or []
+            entities = result.get("entities") or []
+            speaker_names = result.get("speaker_names") or {}
+
+            # Label each word with its speaker: inferred name, else channel, else the API's speaker_id
+            for w in words:
+                speaker = w.get("speaker_id")
+                if speaker is None and w.get("channel_index") is not None:
+                    speaker = f"channel_{w['channel_index']}"
+                w["speaker_id"] = speaker_names.get(speaker, speaker) if speaker else "Unknown"
 
             # Determine output suffix
             suffix_parts = ["elevenlabs"]
@@ -527,7 +667,7 @@ def main():
                 print(f"Detected language: {language.upper()} (Confidence: {lang_prob:.2f})")
                 print("-" * 50)
 
-                if el_diarize and words:
+                if (el_diarize or el_use_multi_channel) and words:
                     # Group words by speaker turns
                     current_speaker = None
                     current_start = 0
@@ -603,11 +743,35 @@ def main():
                     if len(entities) > 10:
                         print(f"    ... and {len(entities) - 10} more")
 
+            extra_files = []
+
+            edited = result.get("edited_transcript")
+            if edited and edited.get("kind") == "transcript":
+                file_edited = file_base + "_edited.txt"
+                with open(file_edited, "w", encoding="utf-8") as f_edited:
+                    f_edited.write(edited.get("edited_text", ""))
+                extra_files.append(file_edited)
+            elif edited:
+                print(f"\n  Transcript edit failed: {edited.get('message', edited.get('error_type', 'unknown error'))}")
+
+            for export in result.get("additional_formats") or []:
+                file_export = f"{file_base}.{export.get('file_extension') or export.get('requested_format', 'out')}"
+                content = export.get("content", "")
+                if export.get("is_base64_encoded"):
+                    with open(file_export, "wb") as f_export:
+                        f_export.write(base64.b64decode(content))
+                else:
+                    with open(file_export, "w", encoding="utf-8") as f_export:
+                        f_export.write(content)
+                extra_files.append(file_export)
+
             duration = time.time() - start_time
             print("-" * 50)
             print(f"DONE! ({duration:.1f}s)")
             print(f"1. Log:   {os.path.basename(file_log)}")
             print(f"2. Clean: {os.path.basename(file_clean)}")
+            for i, extra in enumerate(extra_files, 3):
+                print(f"{i}. Extra: {os.path.basename(extra)}")
 
         else:
             # --- Local Whisper transcribe/translate ---
@@ -680,4 +844,7 @@ def main():
             print(f"2. Clean: {os.path.basename(file_clean)}")
 
 if __name__ == "__main__":
-    main()
+    if "--set-keys" in sys.argv:
+        set_keys()
+    else:
+        main()
