@@ -9,7 +9,7 @@
                         |_|
 ```
 
-**A simple audio transcription tool with six modes: Transcribe, Translate, Diarize, ElevenLabs Scribe (two keys), and GPT Transcribe.**
+**A simple audio transcription tool with five modes: Transcribe, Diarize, ElevenLabs Scribe (two keys), and GPT Transcribe.**
 
 Created by Jeppe Sverdrup
 
@@ -17,16 +17,15 @@ Created by Jeppe Sverdrup
 
 ## What It Does
 
-WhisperX is a command-line tool that turns audio files into text. It runs locally on your machine using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (no cloud required for transcription and translation), and optionally connects to the OpenAI API for speaker diarization or cloud transcription, or the ElevenLabs API for advanced speech-to-text.
+WhisperX is a command-line tool that turns audio files into text. It runs locally on your machine using [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (no cloud required for local transcription), and optionally connects to the OpenAI API for speaker diarization or cloud transcription, or the ElevenLabs API for advanced speech-to-text.
 
-The local Whisper model is only loaded when you choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) start instantly without waiting for the model to load.
+The local Whisper model is only loaded when you choose Transcribe, so API-only modes (`d`, `e`, `j`, `g`) start instantly without waiting for the model to load.
 
-### Six Modes
+### Five Modes
 
 | Mode | Key | Description |
 |------|-----|-------------|
 | **Transcribe** | `Enter` | Transcribes audio and keeps the original language |
-| **Translate** | `t` | Transcribes audio and translates it into English |
 | **Diarize** | `d` | Transcribes audio and identifies who said what (requires OpenAI API key) |
 | **ElevenLabs Scribe** | `e` | Advanced cloud STT with diarization, PII redaction, and more (requires ElevenLabs API key) |
 | **ElevenLabs Scribe (personal key)** | `j` | Same as ElevenLabs Scribe, but billed to a second (personal) ElevenLabs API key |
@@ -123,8 +122,8 @@ Edit `whisperx.bat` to point to your Python installation and script location, th
 
 1. Launch the tool
 2. Drag and drop an audio file into the terminal window
-3. Choose your mode: Transcribe, Translate, Diarize, ElevenLabs Scribe (`e` or `j`), or GPT Transcribe
-4. **Transcribe / Translate only:** Select a Whisper model (or press Enter for the default: `medium`). The model loads on first use and is cached for the rest of the session.
+3. Choose your mode: Transcribe, Diarize, ElevenLabs Scribe (`e` or `j`), or GPT Transcribe
+4. **Transcribe only:** Select a Whisper model (or press Enter for the default: `large-v3-turbo`, about 1.6 GB, downloaded on first use). The model loads on first use and is cached for the rest of the session.
 5. Output files are saved next to your audio file automatically
 
 ---
@@ -138,11 +137,11 @@ WhisperX supports all standard Whisper model sizes. Larger models are more accur
 | `tiny` | ~39M params | Fast, lower accuracy |
 | `base` | ~74M params | Good for quick jobs |
 | `small` | ~244M params | Balanced |
-| `medium` | ~769M params | **Default — good accuracy** |
+| `medium` | ~769M params | Good accuracy |
 | `large-v1/v2/v3` | ~1.5B params | Best accuracy, slowest |
-| `large-v3-turbo` | ~809M params | Fast large model |
+| `large-v3-turbo` | ~809M params | **Default — near large-v3 accuracy at medium speed** |
 
-Local Whisper skips silent stretches (voice activity detection), which is faster and avoids invented text in quiet parts. All models run **locally on CPU** — no internet connection required for Transcribe and Translate modes. The model is only loaded when you first choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) skip the model load entirely.
+Local Whisper skips silent stretches (voice activity detection), which is faster and avoids invented text in quiet parts. All models run **locally on CPU** — no internet connection required for Transcribe once the model is downloaded. The model is only loaded when you first choose Transcribe, so API-only modes (`d`, `e`, `j`, `g`) skip the model load entirely.
 
 ---
 

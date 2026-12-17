@@ -14,8 +14,8 @@ from openai import OpenAI, OpenAIError
 from pydub import AudioSegment
 
 # --- CONFIGURATION ---
-DEFAULT_MODEL = "medium"
-VERSION = "1.7"
+DEFAULT_MODEL = "large-v3-turbo"  # most accurate local model; picking another one downloads it (1-3 GB)
+VERSION = "1.8"
 AVAILABLE_MODELS = ["tiny", "base", "small", "medium", "large-v1", "large-v2", "large-v3", "large-v3-turbo"]
 # API keys: run set_keys.bat (or `python whisperx.py --set-keys`) to store them in whisperx_keys.json
 # next to this script. Keys in that file override the values below.
@@ -45,7 +45,7 @@ PARAGRAPH_MAX_SECONDS = 60  # ...and so does the next sentence end once a paragr
 OPENAI_CHUNK_BITRATE = "48k"  # mono 16 kHz speech; ~6 KB/s so a 20 min chunk is ~7 MB
 ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 ELEVENLABS_TIMEOUT = (30, 3600)  # seconds to connect, and to wait for the transcript of a long file
-VALID_MODES = ("", "t", "d", "e", "j", "g")
+VALID_MODES = ("", "d", "e", "j", "g")
 # ---------------------
 
 LOGO = r"""
@@ -380,14 +380,13 @@ def main():
         # 2. The Toggle: Ask for mode
         print("\nChoose Mode:")
         print("   [Enter] = Transcribe (Keep original language)")
-        print("   [  t  ] = Translate (Audio -> English Text)")
         print("   [  d  ] = Diarize (Identify speakers via OpenAI API)")
         print("   [  e  ] = ElevenLabs Scribe (Advanced STT via ElevenLabs API)")
         print("   [  j  ] = ElevenLabs Scribe on the personal ElevenLabs key")
         print("   [  g  ] = GPT Transcribe (Cloud STT via OpenAI API, no speakers)")
         mode_input = input("Selection: ").strip().lower()
         while mode_input not in VALID_MODES:
-            mode_input = input(f"Unknown mode '{mode_input}'. Selection (Enter, t, d, e, j or g): ").strip().lower()
+            mode_input = input(f"Unknown mode '{mode_input}'. Selection (Enter, d, e, j or g): ").strip().lower()
 
         try:
             if mode_input == 'd':
@@ -958,7 +957,7 @@ def main():
                 print_done(start_time, paths)
 
             else:
-                # --- Local Whisper transcribe/translate ---
+                # --- Local Whisper transcribe ---
                 # Load model on first use
                 if model is None:
                     print("\nAvailable models:")
@@ -980,12 +979,7 @@ def main():
                     model = WhisperModel(model_size, device="cpu", compute_type="int8")
                     print("Model loaded.\n")
 
-                if mode_input == 't':
-                    current_task = "translate"
-                    print(f"\n---> Translating '{os.path.basename(user_input)}' into ENGLISH...")
-                else:
-                    current_task = "transcribe"
-                    print(f"\n---> Transcribing '{os.path.basename(user_input)}' in ORIGINAL language...")
+                print(f"\n---> Transcribing '{os.path.basename(user_input)}' in ORIGINAL language...")
 
                 start_time = time.time()
 
@@ -994,7 +988,6 @@ def main():
                 segments, info = model.transcribe(
                     user_input,
                     beam_size=5,
-                    task=current_task,
                     vad_filter=True,  # skip silence: faster, and no invented text in quiet parts
                     word_timestamps=True,  # keeps segment times accurate around skipped silence
                 )
@@ -1013,12 +1006,12 @@ def main():
                 header = [
                     ("Source", os.path.basename(user_input)),
                     ("Created", datetime.now().strftime("%Y-%m-%d %H:%M")),
-                    ("Mode", f"{'Translate (t)' if current_task == 'translate' else 'Transcribe (Enter)'} - local Whisper {model_size}"),
-                    ("Language", f"{language}, translated to EN" if current_task == "translate" else language),
+                    ("Mode", f"Transcribe (Enter) - local Whisper {model_size}"),
+                    ("Language", language),
                     ("Duration", format_clock(info.duration)),
                     ("Took", f"{time.time() - start_time:.0f}s"),
                 ]
-                paths = write_transcript(f"{user_input}_{current_task}", header, build_paragraphs(pieces), log_lines=log_lines)
+                paths = write_transcript(f"{user_input}_transcribe", header, build_paragraphs(pieces), log_lines=log_lines)
                 print_done(start_time, paths)
         except KeyboardInterrupt:
             print("\nStopped this file (Ctrl+C). Ready for the next one.")
