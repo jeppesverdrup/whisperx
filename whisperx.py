@@ -8,6 +8,7 @@ import base64
 import tempfile
 import subprocess
 import requests
+from datetime import datetime
 from faster_whisper import WhisperModel
 from openai import OpenAI, OpenAIError
 from pydub import AudioSegment
@@ -37,7 +38,10 @@ OPENAI_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # OpenAI audio upload limit
 MAX_KNOWN_SPEAKERS = 4  # OpenAI limit for known speaker references
 VOICE_SAMPLE_SECONDS = (2, 10)  # OpenAI requires each reference clip to be 2-10 s
 BACKCHANNEL_WORDS = {"yeah", "yes", "yep", "mm", "mhm", "mm-hmm", "hmm", "uh-huh", "okay", "ok", "right", "exactly", "sure", "oh", "uh", "um", "absolutely"}
-BACKCHANNEL_MAX_WORDS = 2  # interjections up to this length are folded into the surrounding turn in _clean.txt
+BACKCHANNEL_MAX_WORDS = 2  # interjections up to this length are folded into the surrounding turn
+WRITE_DETAILED_LOG = False  # True also writes <name>_log.txt with every segment and its exact start/end time
+PARAGRAPH_PAUSE_SECONDS = 2.0  # without speakers, a pause this long starts a new paragraph
+PARAGRAPH_MAX_SECONDS = 60  # ...and so does the next sentence end once a paragraph is this long
 OPENAI_CHUNK_BITRATE = "48k"  # mono 16 kHz speech; ~6 KB/s so a 20 min chunk is ~7 MB
 ELEVENLABS_STT_URL = "https://api.elevenlabs.io/v1/speech-to-text"
 # ---------------------
@@ -183,16 +187,16 @@ def ask_known_speakers(audio):
 
 
 def tidy_turns(segments):
-    """Speaker turns for _clean.txt: drop short 'yeah'/'mm-hmm' interjections that sit inside someone
+    """Speaker turns for the transcript: drop short 'yeah'/'mm-hmm' interjections that sit inside someone
     else's turn, drop empty segments, and join consecutive segments from the same speaker."""
-    items = [(seg.get("speaker", "Unknown"), seg.get("text", "").strip()) for seg in segments]
-    items = [(speaker, text) for speaker, text in items if text]
+    items = [(seg.get("speaker", "Unknown"), seg.get("text", "").strip(), seg.get("start")) for seg in segments]
+    items = [(speaker, text, start) for speaker, text, start in items if text]
 
     def is_backchannel(text):
         words = re.findall(r"[\w'-]+", text.lower())
         return 0 < len(words) <= BACKCHANNEL_MAX_WORDS and all(w in BACKCHANNEL_WORDS for w in words)
 
-    backchannel = [is_backchannel(text) for _, text in items]
+    backchannel = [is_backchannel(text) for _, text, _ in items]
 
     # nearest non-interjection neighbour on each side of every item
     prev_real, last = [], None
@@ -207,16 +211,86 @@ def tidy_turns(segments):
             nxt = i
 
     turns = []
-    for i, (speaker, text) in enumerate(items):
+    for i, (speaker, text, start) in enumerate(items):
         if backchannel[i]:
             p, n = prev_real[i], next_real[i]
             if p is not None and n is not None and items[p][0] == items[n][0] != speaker:
                 continue
-        if turns and turns[-1][0] == speaker:
-            turns[-1][1] += " " + text
+        if turns and turns[-1][1] == speaker:
+            turns[-1][2] += " " + text
         else:
-            turns.append([speaker, text])
-    return [(speaker, text) for speaker, text in turns]
+            turns.append([start, speaker, text])
+    return [tuple(turn) for turn in turns]
+
+
+def build_paragraphs(pieces):
+    """Paragraphs for transcripts without speakers, from (start, end, text) pieces: a new paragraph
+    after a pause, or once a paragraph runs past PARAGRAPH_MAX_SECONDS and a sentence ends."""
+    paragraphs = []
+    for start, end, text in pieces:
+        text = text.strip()
+        if not text:
+            continue
+        if paragraphs:
+            last = paragraphs[-1]
+            pause = start is not None and last[1] is not None and start - last[1] >= PARAGRAPH_PAUSE_SECONDS
+            too_long = start is not None and last[0] is not None and start - last[0] >= PARAGRAPH_MAX_SECONDS
+            if not pause and not (too_long and last[2].endswith((".", "?", "!"))):
+                last[1] = end
+                last[2] += " " + text
+                continue
+        paragraphs.append([start, end, text])
+    return [(start, None, text) for start, _, text in paragraphs]
+
+
+def format_clock(seconds):
+    seconds = int(seconds or 0)
+    return f"{seconds // 3600:02d}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
+
+
+def write_transcript(file_base, header, turns, sections=(), log_lines=None):
+    """Write the one transcript file: a header of (label, value) pairs, then (start, speaker, text)
+    turns, then optional (title, body) sections. Also writes the detailed log when WRITE_DETAILED_LOG
+    is on. Returns the paths written."""
+    header = [(label, value) for label, value in header if value not in (None, "", [])]
+    width = max(len(label) for label, _ in header) + 2
+    lines = ["TRANSCRIPT"]
+    lines += [f"{label + ':':<{width}}{value}" for label, value in header]
+    lines += ["", "-" * 50, ""]
+    for start, speaker, text in turns:
+        stamp = f"[{format_clock(start)}]" if start is not None else ""
+        heading = " ".join(part for part in (stamp, f"{speaker}:" if speaker else "") if part)
+        if heading:
+            lines.append(heading)
+        lines += [text, ""]
+    for title, body in sections:
+        if body:
+            lines += ["-" * 50, "", title.upper(), "", body.rstrip(), ""]
+
+    paths = [file_base + "_transcript.txt"]
+    with open(paths[0], "w", encoding="utf-8") as f:
+        f.write("\n".join(lines).rstrip() + "\n")
+    if WRITE_DETAILED_LOG and log_lines:
+        paths.append(file_base + "_log.txt")
+        with open(paths[1], "w", encoding="utf-8") as f:
+            f.write("\n".join(log_lines) + "\n")
+    return paths
+
+
+def speakers_in(turns):
+    """Speaker names in order of first appearance."""
+    seen = []
+    for _, speaker, _ in turns:
+        if speaker and speaker not in seen:
+            seen.append(speaker)
+    return ", ".join(seen)
+
+
+def print_done(start_time, paths):
+    print("-" * 50)
+    print(f"DONE! ({time.time() - start_time:.1f}s)")
+    for i, path in enumerate(paths, 1):
+        print(f"{i}. {os.path.basename(path)}")
 
 
 def read_keys_file():
@@ -371,38 +445,28 @@ def main():
 
             print()
 
-            # Save the files
-            file_base = f"{user_input}_diarize"
-            file_log = file_base + "_log.txt"
-            file_clean = file_base + "_clean.txt"
-
-            with open(file_log, "w", encoding="utf-8") as f_log, \
-                 open(file_clean, "w", encoding="utf-8") as f_clean:
-
-                print("-" * 50)
-
-                for seg in all_segments:
-                    speaker = seg.get("speaker", "Unknown")
-                    text = seg.get("text", "").strip()
-                    start = seg.get("start", 0)
-                    end = seg.get("end", 0)
-
-                    # Write Log (Speaker + Time + Text), every segment
-                    timestamp = f"[{start:.2f}s -> {end:.2f}s]"
-                    f_log.write(f"{speaker} {timestamp} {text}\n")
-
-                    # Live Preview
-                    print(f"  {speaker} {timestamp} {text}")
-
-                # Write Clean (Speaker: Text), interjections folded into the surrounding turn
-                turns = tidy_turns(all_segments)
-                f_clean.write("\n\n".join(f"{speaker}: {text}" for speaker, text in turns) + "\n")
-
-            duration = time.time() - start_time
             print("-" * 50)
-            print(f"DONE! ({duration:.1f}s)")
-            print(f"1. Log:   {os.path.basename(file_log)}")
-            print(f"2. Clean: {os.path.basename(file_clean)}")
+            log_lines = []
+            for seg in all_segments:
+                timestamp = f"[{seg.get('start', 0):.2f}s -> {seg.get('end', 0):.2f}s]"
+                line = f"{seg.get('speaker', 'Unknown')} {timestamp} {seg.get('text', '').strip()}"
+                log_lines.append(line)
+                print(f"  {line}")
+
+            # Interjections are folded into the surrounding turn
+            turns = tidy_turns(all_segments)
+            header = [
+                ("Source", os.path.basename(user_input)),
+                ("Created", datetime.now().strftime("%Y-%m-%d %H:%M")),
+                ("Mode", "Diarize (d) - OpenAI gpt-4o-transcribe-diarize"),
+                ("Duration", format_clock(audio_duration_s)),
+                ("Speakers", speakers_in(turns)),
+                ("Voice samples", ", ".join(known_names)),
+                ("Settings", f"{len(bounds)} chunk(s) of up to {MAX_CHUNK_SECONDS // 60} min" if len(bounds) > 1 else ""),
+                ("Took", f"{time.time() - start_time:.0f}s"),
+            ]
+            paths = write_transcript(f"{user_input}_diarize", header, turns, log_lines=log_lines)
+            print_done(start_time, paths)
 
         elif mode_input == 'g':
             # --- GPT Transcribe via OpenAI API ---
@@ -460,30 +524,28 @@ def main():
                 print(f"\nError from OpenAI API: {e}")
                 continue
 
-            file_base = f"{user_input}_gpt-transcribe"
-            file_log = file_base + "_log.txt"
-            file_clean = file_base + "_clean.txt"
-
-            with open(file_log, "w", encoding="utf-8") as f_log, \
-                 open(file_clean, "w", encoding="utf-8") as f_clean:
-
-                if languages:
-                    print(f"Detected language(s): {', '.join(code.upper() for code in languages)}")
-                print("-" * 50)
-
-                for start, end, text in chunk_results:
-                    timestamp = f"[{start:.2f}s -> {end:.2f}s]"
-                    f_log.write(f"{timestamp} {text}\n")
-                    print(f"  {timestamp} {text}")
-
-                # One paragraph per chunk so a long recording is scannable
-                f_clean.write("\n\n".join(text for _, _, text in chunk_results if text) + "\n")
-
-            duration = time.time() - start_time
+            if languages:
+                print(f"Detected language(s): {', '.join(code.upper() for code in languages)}")
             print("-" * 50)
-            print(f"DONE! ({duration:.1f}s)")
-            print(f"1. Log:   {os.path.basename(file_log)}")
-            print(f"2. Clean: {os.path.basename(file_clean)}")
+            log_lines = []
+            for start, end, text in chunk_results:
+                line = f"[{start:.2f}s -> {end:.2f}s] {text}"
+                log_lines.append(line)
+                print(f"  {line}")
+
+            # One paragraph per chunk (gpt-transcribe gives no timestamps inside a chunk)
+            turns = [(start, None, text) for start, _, text in chunk_results if text]
+            header = [
+                ("Source", os.path.basename(user_input)),
+                ("Created", datetime.now().strftime("%Y-%m-%d %H:%M")),
+                ("Mode", "GPT Transcribe (g) - OpenAI gpt-transcribe"),
+                ("Language", ", ".join(code.upper() for code in languages)),
+                ("Duration", format_clock(len(audio) / 1000.0)),
+                ("Settings", f"key terms: {', '.join(keywords)}" if keywords else ""),
+                ("Took", f"{time.time() - start_time:.0f}s"),
+            ]
+            paths = write_transcript(f"{user_input}_gpt-transcribe", header, turns, log_lines=log_lines)
+            print_done(start_time, paths)
 
         elif mode_input in ('e', 'j'):
             # --- ElevenLabs Scribe STT ('j' = same flow on the personal key) ---
@@ -779,106 +841,96 @@ def main():
             suffix_parts = ["elevenlabs"]
             if el_diarize:
                 suffix_parts.append("diarize")
-            if el_no_verbatim:
-                suffix_parts.append("clean")
             if el_entity_redaction:
                 suffix_parts.append("redacted")
             file_base = f"{user_input}_{'_'.join(suffix_parts)}"
-            file_log = file_base + "_log.txt"
-            file_clean = file_base + "_clean.txt"
 
-            with open(file_log, "w", encoding="utf-8") as f_log, \
-                 open(file_clean, "w", encoding="utf-8") as f_clean:
+            print(f"Detected language: {language.upper()} (Confidence: {lang_prob:.2f})")
+            print("-" * 50)
 
-                print(f"Detected language: {language.upper()} (Confidence: {lang_prob:.2f})")
-                print("-" * 50)
+            log_lines = []
+            if (el_diarize or el_use_multi_channel) and words:
+                # Group words into speaker segments, then tidy them into turns
+                segments = []
+                for w in words:
+                    if w.get("type") == "spacing":
+                        continue
+                    if not segments or segments[-1]["speaker"] != w["speaker_id"]:
+                        segments.append({"speaker": w["speaker_id"], "start": w.get("start"), "end": w.get("end"), "words": []})
+                    segments[-1]["words"].append(w.get("text", ""))
+                    segments[-1]["end"] = w.get("end")
+                for seg in segments:
+                    seg["text"] = " ".join(seg.pop("words")).strip()
+                    line = f"{seg['speaker']} [{seg['start'] or 0:.2f}s -> {seg['end'] or 0:.2f}s] {seg['text']}"
+                    log_lines.append(line)
+                    print(f"  {line}")
+                turns = tidy_turns(segments)
+            elif words:
+                # No speakers: paragraphs from the word timings
+                pieces = []
+                for w in words:
+                    if w.get("type") == "spacing":
+                        continue
+                    pieces.append((w.get("start"), w.get("end"), w.get("text", "")))
+                    log_lines.append(f"[{w.get('start') or 0:.2f}s -> {w.get('end') or 0:.2f}s] {w.get('text', '')}")
+                turns = build_paragraphs(pieces)
+                for _, _, paragraph in turns:
+                    print(f"  {paragraph}")
+            else:
+                turns = [(None, None, text.strip())] if text.strip() else []
+                print(text)
 
-                if (el_diarize or el_use_multi_channel) and words:
-                    # Group words by speaker turns
-                    current_speaker = None
-                    current_start = 0
-                    current_words = []
-
-                    def flush_speaker(speaker, start, end, word_list, f_log, f_clean, current_speaker_ref):
-                        line_text = " ".join(w["text"] for w in word_list if w.get("type") != "spacing").strip()
-                        if not line_text:
-                            return
-                        timestamp = f"[{start:.2f}s -> {end:.2f}s]"
-                        f_log.write(f"{speaker} {timestamp} {line_text}\n")
-                        if speaker != current_speaker_ref[0]:
-                            if current_speaker_ref[0] is not None:
-                                f_clean.write("\n")
-                            f_clean.write(f"{speaker}: ")
-                            current_speaker_ref[0] = speaker
-                        f_clean.write(line_text + " ")
-                        print(f"  {speaker} {timestamp} {line_text}")
-
-                    speaker_ref = [None]
-                    seg_speaker = None
-                    seg_start = 0
-                    seg_words = []
-
-                    for w in words:
-                        w_speaker = w.get("speaker_id", "Unknown")
-                        if w_speaker != seg_speaker and seg_words:
-                            seg_end = seg_words[-1].get("end", 0)
-                            flush_speaker(seg_speaker, seg_start, seg_end, seg_words, f_log, f_clean, speaker_ref)
-                            seg_words = []
-                            seg_start = w.get("start", 0)
-                        if not seg_words:
-                            seg_start = w.get("start", 0)
-                        seg_speaker = w_speaker
-                        seg_words.append(w)
-
-                    if seg_words:
-                        seg_end = seg_words[-1].get("end", 0)
-                        flush_speaker(seg_speaker, seg_start, seg_end, seg_words, f_log, f_clean, speaker_ref)
-
-                elif words:
-                    # No diarization — output word-level timestamps
-                    for w in words:
-                        w_type = w.get("type", "word")
-                        w_text = w.get("text", "")
-                        if w_type == "spacing":
-                            continue
-                        start = w.get("start", 0)
-                        end = w.get("end", 0)
-                        if w_type == "audio_event":
-                            f_log.write(f"[{start:.2f}s -> {end:.2f}s] {w_text}\n")
-                            print(f"  {w_text}")
-                        else:
-                            f_log.write(f"[{start:.2f}s -> {end:.2f}s] {w_text}\n")
-
-                    # Write full text to clean file and preview
-                    f_clean.write(text)
-                    # Print sentence-level preview
-                    for line in text.split(". "):
-                        line = line.strip()
-                        if line:
-                            print(f"  {line}")
-
-                else:
-                    f_clean.write(text)
-                    print(text)
-
-                # Show detected entities if any
-                if entities:
-                    print(f"\n  Entities detected: {len(entities)}")
-                    for ent in entities[:10]:
-                        print(f"    [{ent.get('entity_type', '?')}] \"{ent.get('text', '')}\"")
-                    if len(entities) > 10:
-                        print(f"    ... and {len(entities) - 10} more")
-
-            extra_files = []
+            sections = []
+            if entities:
+                print(f"\n  Entities detected: {len(entities)}")
+                for ent in entities[:10]:
+                    print(f"    [{ent.get('entity_type', '?')}] \"{ent.get('text', '')}\"")
+                if len(entities) > 10:
+                    print(f"    ... and {len(entities) - 10} more")
+                sections.append(("Detected entities", "\n".join(f"{ent.get('entity_type', '?')}: {ent.get('text', '')}" for ent in entities)))
 
             edited = result.get("edited_transcript")
             if edited and edited.get("kind") == "transcript":
-                file_edited = file_base + "_edited.txt"
-                with open(file_edited, "w", encoding="utf-8") as f_edited:
-                    f_edited.write(edited.get("edited_text", ""))
-                extra_files.append(file_edited)
+                sections.append((f"Edited transcript ({el_transcript_edit})", edited.get("edited_text", "")))
             elif edited:
                 print(f"\n  Transcript edit failed: {edited.get('message', edited.get('error_type', 'unknown error'))}")
+
+            settings = []
+            if el_diarize:
+                settings.append(f"diarize ({el_num_speakers} speakers)" if el_num_speakers else "diarize")
+            if el_detect_speaker_roles:
+                settings.append("speaker roles")
+            if el_infer_speaker_names:
+                settings.append("inferred speaker names")
+            if el_use_speaker_library:
+                settings.append("speaker library")
+            if el_use_multi_channel:
+                settings.append(f"multi-channel ({el_multichannel_style or 'separate'})")
+            if el_no_verbatim:
+                settings.append("filler removal")
+            if not el_tag_events:
+                settings.append("no event tags")
+            if el_secondary_languages:
+                settings.append(f"also {', '.join(el_secondary_languages)}")
+            if el_numbers_format:
+                settings.append(f"numbers as {el_numbers_format}")
+            if el_entity_redaction:
+                settings.append(f"redacted: {el_entity_redaction}")
+            if el_keyterms:
+                settings.append(f"key terms: {', '.join(el_keyterms)}")
+
+            last_end = max((w.get("end") or 0 for w in words), default=0)
+            header = [
+                ("Source", os.path.basename(user_input)),
+                ("Created", datetime.now().strftime("%Y-%m-%d %H:%M")),
+                ("Mode", f"ElevenLabs Scribe ({mode_input}) - {el_model_id}"),
+                ("Language", f"{language.upper()} ({lang_prob:.2f})"),
+                ("Duration", format_clock(result.get("audio_duration_secs") or last_end)),
+                ("Speakers", speakers_in(turns)),
+                ("Settings", ", ".join(settings)),
+                ("Took", f"{time.time() - start_time:.0f}s"),
+            ]
+            paths = write_transcript(file_base, header, turns, sections, log_lines)
 
             for export in result.get("additional_formats") or []:
                 file_export = f"{file_base}.{export.get('file_extension') or export.get('requested_format', 'out')}"
@@ -889,15 +941,9 @@ def main():
                 else:
                     with open(file_export, "w", encoding="utf-8") as f_export:
                         f_export.write(content)
-                extra_files.append(file_export)
+                paths.append(file_export)
 
-            duration = time.time() - start_time
-            print("-" * 50)
-            print(f"DONE! ({duration:.1f}s)")
-            print(f"1. Log:   {os.path.basename(file_log)}")
-            print(f"2. Clean: {os.path.basename(file_clean)}")
-            for i, extra in enumerate(extra_files, 3):
-                print(f"{i}. Extra: {os.path.basename(extra)}")
+            print_done(start_time, paths)
 
         else:
             # --- Local Whisper transcribe/translate ---
@@ -939,35 +985,27 @@ def main():
                 task=current_task
             )
 
-            # Save the Files
-            file_base = f"{user_input}_{current_task}"
-            file_log = file_base + "_log.txt"
-            file_clean = file_base + "_clean.txt"
-
-            with open(file_log, "w", encoding="utf-8") as f_log, \
-                 open(file_clean, "w", encoding="utf-8") as f_clean:
-
-                print(f"Detected language: {info.language.upper()} (Confidence: {info.language_probability:.2f})")
-                print("-" * 50)
-
-                for segment in segments:
-                    text = segment.text.strip()
-
-                    # Write Log (Time + Text)
-                    timestamp = f"[{segment.start:.2f}s -> {segment.end:.2f}s]"
-                    f_log.write(f"{timestamp} {text}\n")
-
-                    # Write Clean (Text only)
-                    f_clean.write(text + " ")
-
-                    # Live Preview
-                    print(text)
-
-            duration = time.time() - start_time
+            print(f"Detected language: {info.language.upper()} (Confidence: {info.language_probability:.2f})")
             print("-" * 50)
-            print(f"DONE! ({duration:.1f}s)")
-            print(f"1. Log:   {os.path.basename(file_log)}")
-            print(f"2. Clean: {os.path.basename(file_clean)}")
+
+            pieces, log_lines = [], []
+            for segment in segments:  # generator: transcription happens while iterating
+                text = segment.text.strip()
+                pieces.append((segment.start, segment.end, text))
+                log_lines.append(f"[{segment.start:.2f}s -> {segment.end:.2f}s] {text}")
+                print(text)
+
+            language = f"{info.language.upper()} ({info.language_probability:.2f})"
+            header = [
+                ("Source", os.path.basename(user_input)),
+                ("Created", datetime.now().strftime("%Y-%m-%d %H:%M")),
+                ("Mode", f"{'Translate (t)' if current_task == 'translate' else 'Transcribe (Enter)'} - local Whisper {model_size}"),
+                ("Language", f"{language}, translated to EN" if current_task == "translate" else language),
+                ("Duration", format_clock(info.duration)),
+                ("Took", f"{time.time() - start_time:.0f}s"),
+            ]
+            paths = write_transcript(f"{user_input}_{current_task}", header, build_paragraphs(pieces), log_lines=log_lines)
+            print_done(start_time, paths)
 
 if __name__ == "__main__":
     if "--set-keys" in sys.argv:

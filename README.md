@@ -34,10 +34,32 @@ The local Whisper model is only loaded when you choose Transcribe or Translate, 
 
 ### Output Files
 
-For every audio file processed, WhisperX saves two output files next to the input file:
+Every mode saves **one file** next to the audio: `<audio>_<mode>_transcript.txt`, for example `meeting.m4a_diarize_transcript.txt`. It contains:
 
-- **`_log.txt`** — Full transcript with timestamps for every segment (GPT Transcribe mode timestamps each ~2 minute chunk, since the model returns text only)
-- **`_clean.txt`** — Clean transcript with text only (no timestamps), easy to copy and paste
+- **A header** with the source file, date, mode and model, detected language, duration, speakers and the settings used
+- **The transcript**, one paragraph per speaker turn (or, without speakers, a new paragraph after a pause or roughly every minute), each starting with its time as `[hh:mm:ss]`
+- **Extra sections** when relevant, such as detected entities or an edited transcript (ElevenLabs)
+
+```text
+TRANSCRIPT
+Source:   meeting.m4a
+Created:  2026-12-17 14:05
+Mode:     ElevenLabs Scribe (j) - scribe_v3
+Language: ENG (1.00)
+Duration: 01:17:02
+Speakers: speaker_0, speaker_1
+Settings: diarize, filler removal, no event tags
+
+--------------------------------------------------
+
+[00:00:00] speaker_0:
+Welcome, everyone. Today we will go through the data warehouse migration.
+
+[00:00:17] speaker_1:
+Thanks. I have one question about the customer table.
+```
+
+Short interjections ("yeah", "mm-hmm") inside someone else's turn are folded into that turn. To also get the old detailed log with every segment and its exact start and end time, set `WRITE_DETAILED_LOG = True` at the top of `whisperx.py`; it is saved as `<audio>_<mode>_log.txt`.
 
 ---
 
@@ -132,7 +154,7 @@ ElevenLabs Scribe mode sends your audio to the [ElevenLabs Speech-to-Text API](h
 | **[2] Custom** | Configure model (`scribe_v3`, `scribe_v2`, `scribe_v2_medical`), language, secondary languages and number format (v3 only), timestamps, diarization (speaker count or threshold), speaker labels (inferred names, agent/customer roles, or your speaker library), multi-channel transcription (separate or combined), filler removal, audio events, entity detection/redaction, key terms, a natural-language transcript edit, extra export files (SRT, TXT, DOCX, PDF, HTML, segmented JSON), temperature, seed, and logging |
 
 - Requires the matching ElevenLabs API key (see Setup)
-- A transcript edit is saved as `_edited.txt`; export files are saved next to the audio with their own extension
+- A transcript edit is added as its own section at the end of the transcript file; export files you ask for (SRT, DOCX, ...) are still saved separately next to the audio
 - Pressing Enter at the ElevenLabs submenu selects **Fast track**
 - Uses raw HTTP requests (no ElevenLabs SDK needed)
 - Output labels speakers as `speaker_0`, `speaker_1`, etc. (when diarization is enabled)
@@ -150,7 +172,7 @@ Diarize mode uses OpenAI's `gpt-4o-transcribe-diarize` API to identify and label
 - Chunks are up to ~20 minutes; speaker labels are assigned per chunk, so they are not guaranteed to match across chunks
 - Output labels unnamed speakers per chunk as `A`, `B`, `C`, ... and the same letter can mean different people in different chunks (use known speakers below to avoid this)
 - **Known speakers (optional, up to 4):** give a name plus a 2-10 s sample of only that person, either `START-END` seconds in the recording (e.g. `36-44` or `1:05-1:12`) or a short audio file. That name is then used as the label across the whole file, in every chunk. Anyone without a sample still gets a per-chunk letter. Voice samples you reuse can be saved once in `KNOWN_SPEAKER_FILES` at the top of `whisperx.py`
-- `_log.txt` keeps every segment. `_clean.txt` folds short interjections ("yeah", "mm-hmm") that sit inside someone else's turn into that turn and merges consecutive segments from the same speaker, so it reads as a conversation
+- The transcript folds short interjections ("yeah", "mm-hmm") that sit inside someone else's turn into that turn and merges consecutive segments from the same speaker, so it reads as a conversation. The header lists which speakers were named from voice samples
 
 **Cost:** Diarize mode makes API calls to OpenAI and will incur usage costs depending on audio length.
 
@@ -162,10 +184,10 @@ GPT Transcribe mode sends your audio to OpenAI's `gpt-transcribe` model through 
 
 - Requires an OpenAI API key (see Setup)
 - Audio is converted to compressed mono chunks of ~2 minutes, cut at quiet moments
-- The model returns text only (no timestamps, no speakers), so `_log.txt` is timestamped per chunk and `_clean.txt` has one paragraph per chunk
+- The model returns text only (no timestamps, no speakers), so the transcript has one paragraph per ~2 minute chunk, each with its start time
 - You are asked for **key terms** (names, product and jargon words, comma-separated). They are sent as `keywords` and make spellings consistent across chunks, e.g. so a name isn't written three different ways in one recording. Press Enter to skip
 - Terms you always want can be set once in `GPT_TRANSCRIBE_KEYWORDS` at the top of `whisperx.py`; terms typed at the prompt are added to them
-- Output files are named `<audio>_gpt-transcribe_log.txt` and `<audio>_gpt-transcribe_clean.txt`
+- The output file is named `<audio>_gpt-transcribe_transcript.txt`
 - Use Diarize (`d`) when you need speaker labels
 
 **Cost:** GPT Transcribe mode makes API calls to OpenAI and will incur usage costs depending on audio length.
