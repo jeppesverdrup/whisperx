@@ -39,3 +39,6 @@ desktop.ini
 # Misc
 _ul
 *.tmp
+
+# API keys stored by set_keys.bat
+whisperx_keys.json
