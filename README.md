@@ -61,6 +61,8 @@ Thanks. I have one question about the customer table.
 
 Short interjections ("yeah", "mm-hmm") inside someone else's turn are folded into that turn. To also get the old detailed log with every segment and its exact start and end time, set `WRITE_DETAILED_LOG = True` at the top of `whisperx.py`; it is saved as `<audio>_<mode>_log.txt`.
 
+An earlier result is never overwritten: running the same file in the same mode again saves it as `<audio>_<mode>-2_transcript.txt` (then `-3`, ...). If something fails mid-run (for example a dropped connection), the error is shown and WhisperX stays open for the next file; Ctrl+C stops only the current file.
+
 ---
 
 ## Requirements
@@ -140,7 +142,7 @@ WhisperX supports all standard Whisper model sizes. Larger models are more accur
 | `large-v1/v2/v3` | ~1.5B params | Best accuracy, slowest |
 | `large-v3-turbo` | ~809M params | Fast large model |
 
-All models run **locally on CPU** — no internet connection required for Transcribe and Translate modes. The model is only loaded when you first choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) skip the model load entirely.
+Local Whisper skips silent stretches (voice activity detection), which is faster and avoids invented text in quiet parts. All models run **locally on CPU** — no internet connection required for Transcribe and Translate modes. The model is only loaded when you first choose Transcribe or Translate, so API-only modes (`d`, `e`, `j`, `g`) skip the model load entirely.
 
 ---
 
